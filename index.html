@@ -38,10 +38,47 @@ const btn=(t,f,to,c)=>el('button',{textContent:t,onclick:f,className:c||''},to);
 const upgrade=b=>b.parts?b:{title:b.title,cat:b.cat,parts:[{k:'ch',t:'',x:b.text||''}]};
 function save(){try{const t=db.transaction('s','readwrite');t.objectStore('s').put(books,'books');t.onabort=fail}catch(e){fail()}}
 function fail(){alert('ማስቀመጥ አልተቻለም። ጽሑፍዎን ገልብጠው ይያዙ።')}
-function screen(t,back){$('title').textContent=t;$('main').innerHTML='';$('back').hidden=!back;$('back').onclick=back;scrollTo(0,0)}
+let goBack;
+addEventListener('popstate',()=>{const f=goBack;goBack=null;if(f)f()});
+function screen(t,back){goBack=back;if(back&&!history.state)history.pushState(1,'');$('title').textContent=t;$('main').innerHTML='';$('back').hidden=!back;$('back').onclick=back;scrollTo(0,0)}
 function heads(b){let n=0;return b.parts.map(p=>p.k==='ch'?K.ch+' '+(++n)+(p.t?'፦ '+p.t:''):p.t||K[p.k])}
 function download(name,type,data){const u=URL.createObjectURL(new Blob([data],{type}));const a=el('a',{href:u,download:name},document.body);a.click();a.remove()}
 const safe=s=>s.replace(/[\\/:*?"<>|]/g,'_');
+//IMP
+async function unzipDoc(buf){
+  const v=new DataView(buf),u=new Uint8Array(buf);let e=buf.byteLength-22;
+  while(e>=0&&v.getUint32(e,true)!==0x06054b50)e--;
+  let p=v.getUint32(e+16,true);
+  for(let i=v.getUint16(e+10,true);i>0;i--){
+    const nl=v.getUint16(p+28,true),o=v.getUint32(p+42,true);
+    if(new TextDecoder().decode(u.slice(p+46,p+46+nl))==='word/document.xml'){
+      const at=o+30+v.getUint16(o+26,true)+v.getUint16(o+28,true);
+      let d=u.slice(at,at+v.getUint32(p+20,true));
+      if(v.getUint16(p+10,true)===8)d=await new Response(new Blob([d]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer();
+      return new TextDecoder().decode(d);
+    }
+    p+=46+nl+v.getUint16(p+30,true)+v.getUint16(p+32,true);
+  }
+  throw 0;
+}
+const plain=x=>x.replace(/<head[\s\S]*?<\/head>/i,'').replace(/<\/(w:p|p|div|h\d)>|<(w:br|br)\s*\/?>/g,'\n').replace(/<w:tab\/>/g,' ').replace(/<[^>]+>/g,'').replace(/&(lt|gt|quot|apos|amp);/g,(m,k)=>({lt:'<',gt:'>',quot:'"',apos:"'",amp:'&'}[k]));
+function toBook(title,text){
+  const parts=[];let cur={k:'intro',t:'',x:''};
+  text.replace(/\r/g,'').split('\n').forEach(l=>{
+    if(/^\s*ምዕራፍ/.test(l)){if(cur.x.trim()||cur.k==='ch')parts.push(cur);cur={k:'ch',t:l.replace(/^\s*ምዕራፍ\s*[0-9፩-፼]*[፦:፡.\-\s]*/,''),x:''}}
+    else cur.x+=l+'\n';
+  });
+  parts.push(cur);return{title,cat:'',parts};
+}
+async function readFile(name,buf){
+  const h=new Uint8Array(buf.slice(0,4)),title=name.replace(/\.\w+$/,'');
+  if(h[0]===0x50&&h[1]===0x4b)return[toBook(title,plain(await unzipDoc(buf)))];
+  if((h[0]===0x25&&h[1]===0x50)||(h[0]===0xd0&&h[1]===0xcf))throw 0;
+  const t=new TextDecoder('utf-8',{fatal:true}).decode(buf).replace(/^\ufeff/,'').trim();
+  if(t[0]==='['||t[0]==='{')return[].concat(JSON.parse(t)).map(upgrade);
+  return[toBook(title,t[0]==='<'?plain(t):t)];
+}
+//END
 function home(){
   screen('አሐቲ ከኒሳ');
   const s=el('input',{placeholder:'ፈልግ'});
@@ -49,16 +86,17 @@ function home(){
   btn('አዲስ መጽሐፍ',()=>{const b={title:'',cat:'',parts:[{k:'intro',t:'',x:''}]};edit(b,true)},top);
   btn('ምትኬ አስቀምጥ',()=>download('ahati-kenisa.json','application/json',JSON.stringify(books)),top);
   const lab=el('label',{className:'file',textContent:'ፋይል ተቀበል'},top);
-  el('input',{type:'file',accept:'.json',onchange:async e=>{
+  el('input',{type:'file',accept:'.json,.txt,.docx,.doc,text/plain,application/json,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document',onchange:async e=>{
     try{
-      const add=JSON.parse(await e.target.files[0].text()).map(upgrade);
+      const file=e.target.files[0];
+      const add=await readFile(file.name,await file.arrayBuffer());
       const have=new Set(books.map(b=>JSON.stringify(b)));
       books.push(...add.filter(b=>typeof b.title==='string'&&Array.isArray(b.parts)&&!have.has(JSON.stringify(b))));
       save();home();
-    }catch(x){alert('ፋይሉ አልተነበበም')}
+    }catch(x){alert('ይህ ፋይል አይነበብም። .docx፣ .txt ወይም የአፑን ምትኬ (.json) ይምረጡ። PDF ገና አይቻልም።')}
   }},lab);
   const list=el('div',{});
-  const draw=()=>{list.innerHTML='';books.filter(b=>JSON.stringify(b).toLowerCase().includes(s.value.toLowerCase())).forEach(b=>btn(b.title+(b.cat?' · '+b.cat:''),()=>read(b),list,'row'))};
+  const draw=()=>{list.innerHTML='';books.filter(b=>JSON.stringify(b).toLowerCase().includes(s.value.toLowerCase())).forEach(b=>btn((b.title||'ርዕስ የሌለው')+(b.cat?' · '+b.cat:''),()=>read(b),list,'row'))};
   s.oninput=draw;draw();
 }
 function read(b){
@@ -95,7 +133,7 @@ function edit(b,isNew){
   screen(isNew?'አዲስ መጽሐፍ':'ማረም',()=>isNew&&!books.includes(b)?home():read(b));
   const keep=()=>{if(!books.includes(b))books.push(b);save()};
   let timer;
-  const later=()=>{clearTimeout(timer);timer=setTimeout(()=>{if(b.title.trim())keep()},600)};
+  const later=()=>{clearTimeout(timer);timer=setTimeout(()=>{if(b.title.trim()||b.parts.some(p=>p.t||p.x))keep()},600)};
   const field=(tag,obj,key,ph,to,rows)=>{const e=el(tag,{placeholder:ph,value:obj[key]},to);if(rows)e.rows=rows;e.oninput=()=>{obj[key]=e.value;later()};return e};
   field('input',b,'title','የመጽሐፉ ርዕስ');field('input',b,'cat','ክፍል');
   const box=el('div',{});
